@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "game_id": "breathedge",
+  "results": [
+    {
+      "build": "steam-13422145",
+      "verdict": "possible",
+      "compression": [
+        "Oodle",
+        "Zlib"
+      ],
+      "anticheat": []
+    }
+  ]
+}
