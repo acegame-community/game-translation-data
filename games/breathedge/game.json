@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "game_id": "breathedge",
+  "title": "Breathedge",
+  "engine": "Unreal Engine 4.27",
+  "exe_names": [
+    "Breathedge-Win64-Shipping.exe"
+  ]
+}
