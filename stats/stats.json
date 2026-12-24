@@ -20,8 +20,8 @@
    "game_id": "rob-run",
    "title": "Rob Run",
    "builds": 1,
-   "lines_ko": 0,
-   "human_ko": 0
+   "lines_ko": 2,
+   "human_ko": 1
   }
  ]
 }
