@@ -38,7 +38,7 @@ from share_terms import (
     merge as merge_terms,
     parse_file as parse_terms_file,
     parse_terms,
-    show_changed,
+    show as show_terms,
     terms_path,
 )
 from share_text import (
@@ -369,13 +369,12 @@ def _try_terms(field, terms, user_id: int, grants: list, api: Any, number: int, 
     # 담당자가 본 뒤 다른 사람의 용어가 들어왔고 그것을 바꾸게 되면, 바뀐 내용으로 다시 확인받는다
     again = approving and changed and api.seen_base(number) != seen
     if again or (not approving and not _granted(grants, user_id, "update" if now else "add", path)):
-        reasons = [f"{FIELDS[field]} 분야: 새 용어 {added}, 바뀌는 용어 {len(changed)} <!-- share-base:{seen} -->"]
+        reasons = [f"{FIELDS[field]} 분야: 새 용어 {len(added)}, 바뀌는 용어 {len(changed)} <!-- share-base:{seen} -->"]
         if again:
             reasons.insert(0, "검토하는 사이 이 분야의 용어가 바뀌었습니다. 아래 내용을 확인하고 `승인` 라벨을 떼었다가 다시 붙여 주세요")
-        if changed:
-            reasons.append(show_changed(changed))
+        reasons.append(show_terms(added, changed))
         return reasons
-    api.commit(head, [(path, new)], f"{FIELDS[field]} 용어 {added}개 더함, {len(changed)}개 바꿈 (#{number})")
+    api.commit(head, [(path, new)], f"{FIELDS[field]} 용어 {len(added)}개 더함, {len(changed)}개 바꿈 (#{number})")
     return []
 
 

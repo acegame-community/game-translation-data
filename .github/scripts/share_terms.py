@@ -22,9 +22,11 @@ KEYS = ("src_lang", "src", "tgt_lang", "direct", "free")
 MAX_SEND = 200
 MAX_ROWS = 5000
 MAX_SRC, MAX_TEXT = 80, 160
-SHOWN = 100
+# 담당자 댓글에 보일 글자 수(GitHub 댓글 상한은 65,536자)
+SHOWN = 50_000
 _HIDDEN = (
-    (0xAD, 0xAD), (0x61C, 0x61C), (0x200B, 0x200F), (0x2028, 0x202E), (0x2060, 0x206F),
+    (0xAD, 0xAD), (0x34F, 0x34F), (0x61C, 0x61C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+    (0x2800, 0x2800), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0x200B, 0x200F), (0x2028, 0x202E), (0x2060, 0x206F),
     (0xD800, 0xF8FF), (0xFEFF, 0xFEFF), (0xFFF0, 0xFFFB), (0xE0000, 0x10FFFF),
 )
 
@@ -102,14 +104,21 @@ def line(row: Term) -> str:
     return json.dumps({k: row[k] for k in KEYS}, ensure_ascii=False)
 
 
-def merge(old: Terms, new: Terms) -> tuple[Terms, int, list[tuple[Term, Term]]]:
-    """합친 용어, 새로 더한 수, 바뀐 용어(앞, 뒤)."""
+def merge(old: Terms, new: Terms) -> tuple[Terms, list[Term], list[tuple[Term, Term]]]:
+    """합친 용어, 새로 더한 용어, 바뀐 용어(앞, 뒤)."""
     changed = [(old[k], row) for k, row in new.items() if k in old and old[k] != row]
-    return {**old, **new}, sum(1 for k in new if k not in old), changed
+    return {**old, **new}, [row for k, row in new.items() if k not in old], changed
 
 
-def show_changed(changed: list[tuple[Term, Term]]) -> str:
-    """담당자가 볼 앞뒤 차이. 용어에는 줄바꿈과 `가 없어 코드 묶음 밖으로 나가지 못한다."""
-    rows = [f"지금: {line(a)}\n새것: {line(b)}" for a, b in changed[:SHOWN]]
-    more = [f"… 그 밖에 {len(changed) - SHOWN}개"] if len(changed) > SHOWN else []
-    return "바뀌는 용어\n\n```text\n" + "\n".join(rows + more) + "\n```"
+def show(added: list[Term], changed: list[tuple[Term, Term]]) -> str:
+    """담당자가 볼 내용. 신청자가 적은 글이 아니라 검사한 값을 다시 적는다. 용어에는 줄바꿈과 `가 없어 코드 묶음 밖으로
+    나가지 못한다."""
+    rows = [f"바뀜 지금: {line(a)}\n     새것: {line(b)}" for a, b in changed] + [f"새 용어: {line(r)}" for r in added]
+    out, size = [], 0
+    for row in rows:
+        size += len(row) + 1
+        if size > SHOWN:
+            out.append(f"… 그 밖에 {len(rows) - len(out)}개는 길어서 줄였습니다. 위 접수 글에서 확인하세요")
+            break
+        out.append(row)
+    return "올린 용어\n\n```text\n" + "\n".join(out) + "\n```"
