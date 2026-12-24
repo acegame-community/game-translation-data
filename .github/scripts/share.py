@@ -239,6 +239,9 @@ def handle(event: dict[str, Any], grants: list, api: Any) -> str:
             return "ignored"
         if said["user"]["id"] != issue["user"]["id"]:
             return "ignored"
+        # 이미 검토를 기다리는 글이면 다시 접수하지 않는다. 담당자가 본 건수가 모르는 사이 바뀌지 않게
+        if api.marks(issue["number"]):
+            return "ignored"
     elif event["action"] != "opened":
         return "ignored"
     number, body = issue["number"], issue["body"] or ""

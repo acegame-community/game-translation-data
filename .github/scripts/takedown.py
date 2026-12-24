@@ -17,6 +17,8 @@ def takedown(root: Path, game: str) -> int:
     """내린 파일 수. 게임 이름이 틀리면 아무것도 바꾸지 않는다."""
     if not GAME_ID.fullmatch(game):
         raise ValueError("게임 이름은 games/ 아래 폴더 이름이어야 합니다")
+    if not (root / "games" / game).is_dir():
+        raise ValueError(f"games/{game} 폴더가 없습니다. 이름을 확인하세요")
     path = root / ".share/blocked.json"
     blocked = set(json.loads(path.read_text("utf-8")))
     path.write_text(json.dumps(sorted(blocked | {game}), indent=2) + "\n", "utf-8", newline="\n")
@@ -28,11 +30,13 @@ def takedown(root: Path, game: str) -> int:
 
 if __name__ == "__main__":
     game = os.environ["GAME"]
-    print("내린 파일:", takedown(Path(__file__).parents[2], game))
+    count = takedown(Path(__file__).parents[2], game)
+    print("내린 파일:", count)
+    what = f"번역 파일 {count}개를 내리고" if count else "내릴 번역 파일이 없어"
     if out := os.environ.get("GITHUB_STEP_SUMMARY"):
         link = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/issues?q=is%3Aissue+in%3Abody+{game}"
         Path(out).write_text(
-            f"`{game}`의 번역 파일을 내리고 차단 목록에 올렸습니다.\n\n**남은 일**: 접수 글의 댓글에는 번역이 "
+            f"`{game}`: {what} 차단 목록에 올렸습니다.\n\n**남은 일**: 접수 글의 댓글에는 번역이 "
             f"그대로 있습니다. [접수 글 찾기]({link})에서 `[번역]` 글을 열어 하나씩 삭제하세요.\n",
             "utf-8",
         )

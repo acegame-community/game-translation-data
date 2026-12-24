@@ -145,6 +145,17 @@ def test_replacing_text_that_came_after_the_review_waits_again():
     assert share.handle(ok, GRANTS, api) == "applied" and api.lines()[A] == ["둘째 번역", "h"]
 
 
+def test_a_second_done_mark_does_not_reset_the_review():
+    body, said = pack({A: ["둘째 번역", "h"]})
+    api = TextApi(said)
+    assert share.handle(done(body, user=99), GRANTS, api) == "waiting"
+    api.files[TEXT] = (share_text.dump_file("rob-run", "ko", {A: ["첫째 번역", "h"]}), "f1")
+    assert share.handle(done(body, user=99), GRANTS, api) == "ignored" and len(api.comments) == 1
+    ok = approve(body)
+    ok["issue"]["title"] = "[번역] rob-run"
+    assert share.handle(ok, GRANTS, api) == "waiting" and api.lines()[A] == ["첫째 번역", "h"]
+
+
 def test_machine_text_never_replaces_what_is_there():
     old = {A: ["사람 번역", "h"], B: ["기계 번역", "m"]}
     merged, n = share_text.merge(old, {A: ["다른 기계", "m"], B: ["고친 번역", "h"], C: ["새 줄", "m"]})
@@ -272,6 +283,9 @@ def test_stats_and_takedown(tmp_path):
     put(tmp_path, ".share/blocked.json", ["hunger"])
     with pytest.raises(ValueError):
         takedown.takedown(tmp_path, "../x")
+    with pytest.raises(ValueError):
+        takedown.takedown(tmp_path, "rob-rum")  # 틀린 이름을 내린 것으로 알지 않게
+    assert json.loads((tmp_path / ".share/blocked.json").read_text()) == ["hunger"]
     assert takedown.takedown(tmp_path, "rob-run") == 1
     assert not (tmp_path / TEXT).exists() and (tmp_path / GAME).exists()
     assert json.loads((tmp_path / ".share/blocked.json").read_text()) == ["hunger", "rob-run"]

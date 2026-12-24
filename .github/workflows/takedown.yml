@@ -7,7 +7,8 @@ on:
         required: true
 permissions: {}
 concurrency:
-  group: takedown
+  # 게임마다 따로. 한 묶음이면 연달아 실행할 때 기다리던 것이 취소되어 번역이 남는다
+  group: takedown-${{ inputs.game }}
   cancel-in-progress: false
 jobs:
   takedown:
