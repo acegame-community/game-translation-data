@@ -13,7 +13,7 @@ from typing import Any
 
 MAX_BYTES = 256 * 1024
 PATH = re.compile(r"games/(?=[a-z0-9-]{1,80}/)([a-z0-9]+(?:-[a-z0-9]+)*)/(game|detect|patch-status)\.json")
-_GRANT_PATH = re.compile(r"games/(?:[a-z0-9]+(?:-[a-z0-9]+)*/)?")
+_GRANT_PATH = re.compile(r"games/(?:[a-z0-9]+(?:-[a-z0-9]+)*/)?|terms/")
 # 사용자 이름이 드러나는 폴더 경로
 _PRIVATE_PATH = re.compile(r"(?<![a-z])[a-z]:[\\/]|\\\\[^\\]|/(?:home|users)/", re.IGNORECASE)
 _VERDICTS = {"possible", "partial", "impossible", "unknown"}
@@ -49,7 +49,7 @@ def parse_grants(data: dict[str, Any]) -> list[Grant]:
         if not isinstance(paths, list) or not paths or not all(
             isinstance(p, str) and _GRANT_PATH.fullmatch(p) for p in paths
         ):
-            raise ValueError("권한표: paths는 games/ 또는 games/<게임>/ 이어야 합니다")
+            raise ValueError("권한표: paths는 games/, games/<게임>/, terms/ 이어야 합니다")
         if not isinstance(allow, list) or not allow or not set(allow) <= {"update", "add"}:
             raise ValueError("권한표: allow는 update, add만 됩니다")
         grants.append(Grant(user_id, tuple(paths), frozenset(allow)))

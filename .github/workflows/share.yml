@@ -14,7 +14,8 @@ jobs:
     # 댓글은 번역 문구의 끝 표시만 본다
     if: >-
       (github.event_name == 'issues' && (startsWith(github.event.issue.title, '[자료]')
-        || startsWith(github.event.issue.title, '[번역]') || startsWith(github.event.issue.title, '[성능]')))
+        || startsWith(github.event.issue.title, '[번역]') || startsWith(github.event.issue.title, '[성능]')
+        || startsWith(github.event.issue.title, '[용어]')))
       || (github.event_name == 'issue_comment' && startsWith(github.event.issue.title, '[번역]')
         && startsWith(github.event.comment.body, '<!-- share-done -->'))
     runs-on: ubuntu-latest

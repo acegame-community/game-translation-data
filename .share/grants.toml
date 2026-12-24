@@ -1,8 +1,8 @@
-# 수정 권한표. 저장소 관리자만 GitHub에서 직접 고친다(자동 반영은 games/ 밖을 바꿀 수 없다).
+# 수정 권한표. 저장소 관리자만 GitHub에서 직접 고친다(자동 반영은 games/·terms/·stats/ 밖을 바꿀 수 없다).
 # user_id는 GitHub 계정 번호: https://api.github.com/users/<이름> 의 "id"
 #
 # [[grant]]
 # user_id = 1234567
 # name = "표시용 이름"
-# paths = ["games/hunger/"]
+# paths = ["games/hunger/"]  # 행사 용어는 "terms/"
 # allow = ["update"]          # 새 파일도 허용하려면 "add"를 더한다. 삭제는 없다.

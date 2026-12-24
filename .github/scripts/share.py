@@ -32,6 +32,15 @@ from share_policy import (
     no_duplicates,
     parse_grants,
 )
+from share_terms import (
+    FIELDS,
+    dump_file as dump_terms,
+    merge as merge_terms,
+    parse_file as parse_terms_file,
+    parse_terms,
+    show_changed,
+    terms_path,
+)
 from share_text import (
     add_perf,
     collect,
@@ -48,6 +57,7 @@ from share_text import (
 TITLE = "[자료]"
 TEXT_TITLE = "[번역]"
 PERF_TITLE = "[성능]"
+TERMS_TITLE = "[용어]"
 DONE = "<!-- share-done -->"
 APPROVE = "승인"
 WAITING = "검토 대기"
@@ -226,7 +236,7 @@ def parse(body: str) -> list[tuple[str, str | None, bytes]]:
 def handle(event: dict[str, Any], grants: list, api: Any) -> str:
     """처리 결과: ignored, applied, waiting, rejected."""
     issue = event["issue"]
-    kind = next((t for t in (TITLE, TEXT_TITLE, PERF_TITLE) if issue["title"].startswith(t)), None)
+    kind = next((t for t in (TITLE, TEXT_TITLE, PERF_TITLE, TERMS_TITLE) if issue["title"].startswith(t)), None)
     if kind is None or issue["state"] != "open":
         return "ignored"
     approving = event["action"] == "labeled"
@@ -256,6 +266,9 @@ def handle(event: dict[str, Any], grants: list, api: Any) -> str:
         elif kind == PERF_TITLE:
             perf = parse_perf(body)
             job = lambda: _try_perf(perf, user_id, api, number)  # noqa: E731
+        elif kind == TERMS_TITLE:
+            field, terms = parse_terms(body)
+            job = lambda: _try_terms(field, terms, user_id, grants, api, number, approving)  # noqa: E731
         else:
             files = parse(body)
             for path, _, _ in files:
@@ -320,9 +333,7 @@ def _try_text(game, lang, lines, user_id: int, grants: list, api: Any, number: i
     if not n["added"] and not n["changed"]:
         return []  # 이미 같은 내용(다시 실행한 경우 포함)
     action = "update" if now else "add"
-    granted = any(
-        g.user_id == user_id and action in g.allow and any(path.startswith(p) for p in g.paths) for g in grants
-    )
+    granted = _granted(grants, user_id, action, path)
     found = links(lines)
     seen = now[1] if now else "0"
     # 담당자가 본 뒤 다른 사람의 번역이 들어왔고 그것을 바꾸게 되면, 바뀐 건수로 다시 확인받는다
@@ -340,6 +351,31 @@ def _try_text(game, lang, lines, user_id: int, grants: list, api: Any, number: i
             reasons.append(f"인터넷 주소가 든 줄 {found} — 내용을 확인하세요")
         return reasons
     api.commit(head, [(path, dump_file(game, lang, merged))], f"games/{game} 번역 {n['added']}줄 더함, {n['changed']}줄 바꿈 (#{number})")
+    return []
+
+
+def _granted(grants: list, user_id: int, action: str, path: str) -> bool:
+    return any(g.user_id == user_id and action in g.allow and any(path.startswith(p) for p in g.paths) for g in grants)
+
+
+def _try_terms(field, terms, user_id: int, grants: list, api: Any, number: int, approving: bool) -> list[str]:
+    head, path = api.head(), terms_path(field)
+    now = api.read(path, head)
+    merged, added, changed = merge_terms(parse_terms_file(now[0] if now else None, field), terms)
+    if not added and not changed:
+        return []  # 이미 같은 내용(다시 실행한 경우 포함)
+    new = dump_terms(field, merged)
+    seen = now[1] if now else "0"
+    # 담당자가 본 뒤 다른 사람의 용어가 들어왔고 그것을 바꾸게 되면, 바뀐 내용으로 다시 확인받는다
+    again = approving and changed and api.seen_base(number) != seen
+    if again or (not approving and not _granted(grants, user_id, "update" if now else "add", path)):
+        reasons = [f"{FIELDS[field]} 분야: 새 용어 {added}, 바뀌는 용어 {len(changed)} <!-- share-base:{seen} -->"]
+        if again:
+            reasons.insert(0, "검토하는 사이 이 분야의 용어가 바뀌었습니다. 아래 내용을 확인하고 `승인` 라벨을 떼었다가 다시 붙여 주세요")
+        if changed:
+            reasons.append(show_changed(changed))
+        return reasons
+    api.commit(head, [(path, new)], f"{FIELDS[field]} 용어 {added}개 더함, {len(changed)}개 바꿈 (#{number})")
     return []
 
 
