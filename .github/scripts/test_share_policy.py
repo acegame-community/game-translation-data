@@ -109,3 +109,23 @@ def test_seed_files_of_the_new_repository_are_valid():
     for f in files:
         validate(f.parent.name, f.stem, f.read_bytes())
     assert parse_grants(tomllib.loads((root / ".share/grants.toml").read_text("utf-8"))) == []
+
+
+def test_emptying_values_inside_an_entry_waits_for_review():
+    with pytest.raises(ShareNeedsReview, match="anticheat"):
+        check_write(GRANTS, 7, PATH, detect("1"), detect("1", anticheat=[]))
+    path = "games/hunger/patch-status.json"
+
+    def status(note):
+        row = {"build": "1", "status": "works", "note": note}
+        return json.dumps({"schema": 1, "game_id": "hunger", "results": [row]}).encode()
+
+    with pytest.raises(ShareNeedsReview, match="note"):
+        check_write(GRANTS, 7, path, status("확인"), status(""))
+    check_write(GRANTS, 7, path, status("확인"), status("참고 https://example.com/a"))
+
+
+def test_long_game_ids_are_refused():
+    name = "a" * 81
+    with pytest.raises(ShareRejected, match="경로"):
+        check_write(GRANTS, 8, f"games/{name}/detect.json", None, detect("1", game=name))

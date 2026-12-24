@@ -12,10 +12,10 @@ from dataclasses import dataclass
 from typing import Any
 
 MAX_BYTES = 256 * 1024
-PATH = re.compile(r"games/([a-z0-9]+(?:-[a-z0-9]+)*)/(game|detect|patch-status)\.json")
+PATH = re.compile(r"games/(?=[a-z0-9-]{1,80}/)([a-z0-9]+(?:-[a-z0-9]+)*)/(game|detect|patch-status)\.json")
 _GRANT_PATH = re.compile(r"games/(?:[a-z0-9]+(?:-[a-z0-9]+)*/)?")
 # 사용자 이름이 드러나는 폴더 경로
-_PRIVATE_PATH = re.compile(r"[a-z]:[\\/]|\\\\[^\\]|/(?:home|users)/", re.IGNORECASE)
+_PRIVATE_PATH = re.compile(r"(?<![a-z])[a-z]:[\\/]|\\\\[^\\]|/(?:home|users)/", re.IGNORECASE)
 _VERDICTS = {"possible", "partial", "impossible", "unknown"}
 _STATUSES = {"works", "partial", "broken"}
 
@@ -68,20 +68,22 @@ def check_write(
         raise ShareRejected("올릴 수 없는 경로입니다")
     fresh = validate(match[1], match[2], new)
     action = "add" if old is None else "update"
-    if not any(
+    reasons = [] if old is None else _removed(match[2], old, fresh)
+    if any(
         g.user_id == user_id and action in g.allow and any(path.startswith(p) for p in g.paths)
         for g in grants
     ):
-        raise ShareNoGrant("담당자가 확인한 뒤 반영합니다")
-    if old is not None:
-        _check_nothing_removed(match[2], old, fresh)
+        if reasons:
+            raise ShareNeedsReview("; ".join(reasons))
+        return
+    raise ShareNoGrant("; ".join(["담당자가 확인한 뒤 반영합니다", *reasons]))
 
 
 def validate(game_id: str, kind: str, raw: bytes) -> dict[str, Any]:
     if len(raw) > MAX_BYTES:
         raise ShareRejected("파일이 너무 큽니다")
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates)
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicates)
     except (ValueError, RecursionError) as exc:
         raise ShareRejected("JSON 형식이 올바르지 않습니다") from exc
     if not isinstance(data, dict):
@@ -118,20 +120,31 @@ def validate(game_id: str, kind: str, raw: bytes) -> dict[str, Any]:
     return data
 
 
-def _check_nothing_removed(kind: str, old: bytes, fresh: dict[str, Any]) -> None:
+def _removed(kind: str, old: bytes, fresh: dict[str, Any]) -> list[str]:
+    """빠지거나 비워진 것. 사용자가 쓴 글은 그대로 옮기지 않고 종류만 적는다."""
     try:
         before = json.loads(old.decode("utf-8"))
         if kind == "game":
             lost = set(before["exe_names"]) - set(fresh["exe_names"])
-        else:
-            lost = {r["build"] for r in before["results"]} - {r["build"] for r in fresh["results"]}
-    except (ValueError, KeyError, TypeError, RecursionError) as exc:
-        raise ShareNeedsReview("지금 파일을 비교할 수 없어 확인이 필요합니다") from exc
-    if lost:
-        raise ShareNeedsReview("있던 항목이 빠져 확인이 필요합니다")
+            return ["있던 실행 파일 이름이 빠짐"] if lost else []
+        rows = {r["build"]: r for r in fresh["results"]}
+        found = set()
+        for was in before["results"]:
+            now = rows.get(was["build"])
+            if now is None:
+                found.add("있던 빌드 기록이 빠짐")
+                continue
+            for key, value in was.items():
+                if isinstance(value, list) and set(value) - set(now[key]):
+                    found.add(f"있던 {key} 값이 빠짐")
+                elif isinstance(value, str) and value and not now[key]:
+                    found.add(f"있던 {key} 내용을 비움")
+        return sorted(found)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return ["지금 파일을 비교할 수 없음"]
 
 
-def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result = dict(pairs)
     if len(result) != len(pairs):
         raise ValueError("duplicate key")

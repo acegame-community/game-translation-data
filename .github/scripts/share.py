@@ -2,7 +2,9 @@
 
 - 이슈 글은 자료로만 읽는다. 셸 명령에 넣거나 실행하지 않는다.
 - 삭제 기능은 없다. 파일을 고칠 때는 신청자가 본 판(base_sha)과 지금 판이 같아야 한다.
-- 검토 대기로 둘 때 글의 해시를 댓글에 남기고, 승인할 때 같은지 본다(승인 직전에 바꾸는 일 방지).
+- 검토 대기로 둘 때 글의 해시를 댓글에 남긴다. 승인할 때 해시가 같고 글을 고친 적이 없어야 한다
+  (바꿨다가 되돌려 담당자가 본 것과 다른 내용이 반영되는 일 방지).
+- 파일 여러 개는 한 커밋으로 함께 반영한다. 일부만 반영되는 일이 없다.
 """
 
 from __future__ import annotations
@@ -13,13 +15,21 @@ import json
 import os
 import re
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
-from share_policy import PATH, ShareNeedsReview, ShareRejected, check_write, parse_grants
+from share_policy import (
+    PATH,
+    ShareNeedsReview,
+    ShareRejected,
+    check_write,
+    no_duplicates,
+    parse_grants,
+)
 
 TITLE = "[자료]"
 APPROVE = "승인"
@@ -30,50 +40,84 @@ _BODY = re.compile(r"\s*```json\n(.*)\n```\s*", re.DOTALL)
 _MARK = re.compile(r"<!-- share-sha256:([0-9a-f]{64}) -->")
 
 
-class Conflict(ShareRejected):
-    pass
+class Moved(Exception):
+    """읽은 뒤 저장소가 바뀌었다. 새로 읽어 다시 검사한다."""
 
 
 class Api:
     """GitHub REST. 이 저장소 밖은 부르지 않는다."""
 
     def __init__(self, repo: str, token: str) -> None:
+        self.repo = repo
         self.base = f"https://api.github.com/repos/{repo}"
         self.token = token
 
-    def call(self, method: str, path: str, body: Any = None) -> Any:
-        req = urllib.request.Request(
-            self.base + path,
-            method=method,
-            data=None if body is None else json.dumps(body).encode(),
-            headers={
-                "Authorization": f"Bearer {self.token}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read() or b"null")
+    def call(self, method: str, path: str, body: Any = None, *, url: str | None = None) -> Any:
+        # 읽기는 여러 번 해도 같으므로 잠깐의 오류는 다시 시도한다
+        tries = 4 if method == "GET" else 1
+        for n in range(1, tries + 1):
+            req = urllib.request.Request(
+                url or self.base + path,
+                method=method,
+                data=None if body is None else json.dumps(body).encode(),
+                headers={
+                    "Authorization": f"Bearer {self.token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.loads(r.read() or b"null")
+            except urllib.error.HTTPError as e:
+                if e.code < 500 or n == tries:
+                    raise
+            except OSError:
+                if n == tries:
+                    raise
+            time.sleep(2 * n)
 
-    def read(self, path: str) -> tuple[bytes, str] | None:
+    def head(self) -> str:
+        return self.call("GET", "/git/ref/heads/main")["object"]["sha"]
+
+    def read(self, path: str, head: str) -> tuple[bytes, str] | None:
         try:
-            got = self.call("GET", f"/contents/{path}")
+            got = self.call("GET", f"/contents/{path}?ref={head}")
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
             raise
         return base64.b64decode(got["content"]), got["sha"]
 
-    def write(self, path: str, data: bytes, sha: str | None, message: str) -> None:
-        body = {"message": message, "content": base64.b64encode(data).decode()}
-        if sha:
-            body["sha"] = sha
+    def commit(self, head: str, files: list[tuple[str, bytes]], message: str) -> None:
+        tree = [
+            {"path": p, "mode": "100644", "type": "blob", "content": d.decode()} for p, d in files
+        ]
+        base = self.call("GET", f"/git/commits/{head}")["tree"]["sha"]
+        made = self.call("POST", "/git/trees", {"base_tree": base, "tree": tree})
+        new = self.call(
+            "POST", "/git/commits", {"message": message, "tree": made["sha"], "parents": [head]}
+        )
         try:
-            self.call("PUT", f"/contents/{path}", body)
+            self.call("PATCH", "/git/refs/heads/main", {"sha": new["sha"], "force": False})
         except urllib.error.HTTPError as e:
             if e.code in (409, 422):
-                raise Conflict("그사이 자료가 바뀌었습니다. 새로 받은 뒤 다시 올려 주세요") from e
+                raise Moved from e
             raise
+
+    def edited(self, number: int) -> bool:
+        owner, name = self.repo.split("/")
+        query = (
+            "query($o:String!,$n:String!,$i:Int!){repository(owner:$o,name:$n)"
+            "{issue(number:$i){lastEditedAt}}}"
+        )
+        got = self.call(
+            "POST",
+            "",
+            {"query": query, "variables": {"o": owner, "n": name, "i": number}},
+            url="https://api.github.com/graphql",
+        )
+        return got["data"]["repository"]["issue"]["lastEditedAt"] is not None
 
     def can_approve(self, login: str) -> bool:
         got = self.call("GET", f"/collaborators/{login}/permission")
@@ -112,7 +156,7 @@ def parse(body: str) -> list[tuple[str, str | None, bytes]]:
     if not match:
         raise ShareRejected("자료 형식이 올바르지 않습니다. 앱에서 다시 올려 주세요")
     try:
-        data = json.loads(match[1])
+        data = json.loads(match[1], object_pairs_hook=no_duplicates)
     except (ValueError, RecursionError) as e:
         raise ShareRejected("JSON 형식이 올바르지 않습니다") from e
     if not isinstance(data, dict) or set(data) != {"share", "files"} or data["share"] != 1:
@@ -150,30 +194,28 @@ def handle(event: dict[str, Any], grants: list, api: Any) -> str:
         return "ignored"
     number, body = issue["number"], issue["body"] or ""
     try:
-        if approving and digest(body) not in api.marks(number):
-            raise ShareRejected("접수한 뒤 내용이 바뀌어 반영하지 않았습니다. 다시 올려 주세요")
-        ready, review = [], None
-        for path, base, new in parse(body):
-            # 경로를 먼저 확인해야 하므로 지금 파일은 검사를 통과한 경로만 읽는다
+        if approving and (digest(body) not in api.marks(number) or api.edited(number)):
+            raise ShareRejected("접수한 뒤 글이 수정되어 반영하지 않았습니다. 새로 올려 주세요")
+        files = parse(body)
+        for path, _, _ in files:
             check_path(path)
-            now = api.read(path)
-            if base != (now[1] if now else None):
-                raise Conflict("그사이 자료가 바뀌었습니다. 새로 받은 뒤 다시 올려 주세요")
+        for _ in range(5):
             try:
-                check_write(grants, issue["user"]["id"], path, now[0] if now else None, new)
-            except ShareNeedsReview as e:
-                review = review or str(e)
-            ready.append((path, new, base))
-        if review and not approving:
+                reasons = _try(files, issue["user"]["id"], grants, api, number, approving)
+                break
+            except Moved:
+                continue
+        else:
+            raise ShareRejected("저장소가 계속 바뀌어 반영하지 못했습니다. 잠시 뒤 다시 올려 주세요")
+        if reasons:
+            lines = "\n".join(f"- {r}" for r in reasons)
             api.comment(
                 number,
-                f"접수했습니다. {review}. 접수한 뒤 글을 고치면 반영되지 않으니, "
-                f"바꾸려면 새로 올려 주세요.\n\n<!-- share-sha256:{digest(body)} -->",
+                f"접수했습니다. 담당자 확인을 기다립니다.\n\n{lines}\n\n이 글을 고치면 반영할 수 "
+                f"없으니, 바꾸려면 새로 올려 주세요.\n\n<!-- share-sha256:{digest(body)} -->",
             )
             api.label(number, WAITING)
             return "waiting"
-        for path, new, base in ready:
-            api.write(path, new, base, f"{path} 반영 (#{number})")
     except ShareRejected as e:
         api.comment(number, f"반영하지 않았습니다: {e}.")
         api.close(number, done=False)
@@ -181,6 +223,27 @@ def handle(event: dict[str, Any], grants: list, api: Any) -> str:
     api.comment(number, "반영했습니다. 고맙습니다.")
     api.close(number, done=True)
     return "applied"
+
+
+def _try(files, user_id: int, grants: list, api: Any, number: int, approving: bool) -> list[str]:
+    """한 시점의 저장소를 기준으로 전부 검사하고 함께 반영한다. 확인할 까닭이 있으면 돌려준다."""
+    head = api.head()
+    current = [api.read(path, head) for path, _, _ in files]
+    if all(now and now[0] == new for now, (_, _, new) in zip(current, files, strict=True)):
+        return []  # 이미 같은 내용(다시 실행한 경우 포함)
+    reasons: list[str] = []
+    for now, (path, base, new) in zip(current, files, strict=True):
+        if base != (now[1] if now else None):
+            raise ShareRejected("그사이 자료가 바뀌었습니다. 새로 받은 뒤 다시 올려 주세요")
+        try:
+            check_write(grants, user_id, path, now[0] if now else None, new)
+        except ShareNeedsReview as e:
+            reasons.append(f"`{path}`: {e}")
+    if reasons and not approving:
+        return reasons
+    name = files[0][0].split("/")[1]
+    api.commit(head, [(p, d) for p, _, d in files], f"games/{name} 반영 (#{number})")
+    return []
 
 
 def check_path(path: str) -> None:
@@ -193,7 +256,15 @@ def main() -> None:
     root = Path(__file__).parents[2]
     grants = parse_grants(tomllib.loads((root / ".share/grants.toml").read_text("utf-8")))
     api = Api(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
-    print("결과:", handle(event, grants, api))
+    try:
+        print("결과:", handle(event, grants, api))
+    except Exception:
+        # 신청자가 답 없이 기다리지 않게 알리고, 실행은 실패로 남겨 담당자가 다시 돌리게 한다
+        api.comment(
+            event["issue"]["number"],
+            "처리하는 중 문제가 생겨 끝내지 못했습니다. 담당자가 다시 처리합니다.",
+        )
+        raise
 
 
 if __name__ == "__main__":

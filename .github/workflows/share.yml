@@ -4,8 +4,8 @@ on:
     types: [opened, labeled]
 permissions: {}
 concurrency:
-  # 같은 글의 접수와 승인을 겹쳐 처리하지 않는다. 서로 다른 글이 같은 파일을 고치면 base_sha로 막는다
-  group: share-${{ github.event.issue.number }}
+  # 라벨마다 따로 줄을 세워, 다른 라벨 때문에 기다리던 승인이 취소되지 않게 한다. 겹친 반영은 share.py가 막는다
+  group: share-${{ github.event.issue.number }}-${{ github.event.action }}-${{ github.event.label.name }}
   cancel-in-progress: false
 jobs:
   share:
