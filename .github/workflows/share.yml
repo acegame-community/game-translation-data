@@ -1,0 +1,25 @@
+name: 자료 접수
+on:
+  issues:
+    types: [opened, labeled]
+permissions: {}
+concurrency:
+  # 같은 글의 접수와 승인을 겹쳐 처리하지 않는다. 서로 다른 글이 같은 파일을 고치면 base_sha로 막는다
+  group: share-${{ github.event.issue.number }}
+  cancel-in-progress: false
+jobs:
+  share:
+    if: startsWith(github.event.issue.title, '[자료]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - run: python3 .github/scripts/share.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

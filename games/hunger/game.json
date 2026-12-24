@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "game_id": "hunger",
+  "title": "Hunger",
+  "engine": "Unreal Engine 5",
+  "exe_names": ["Hunger-Win64-Shipping.exe"]
+}

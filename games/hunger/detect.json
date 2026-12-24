@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "game_id": "hunger",
+  "results": [
+    {
+      "build": "++RLH+EA-1.0-52423",
+      "verdict": "partial",
+      "compression": ["Oodle"],
+      "anticheat": ["EasyAntiCheat"]
+    }
+  ]
+}
