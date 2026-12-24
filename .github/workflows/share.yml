@@ -2,14 +2,21 @@ name: 자료 접수
 on:
   issues:
     types: [opened, labeled]
+  issue_comment:
+    types: [created]
 permissions: {}
 concurrency:
-  # 라벨마다 따로 줄을 세워, 다른 라벨 때문에 기다리던 승인이 취소되지 않게 한다. 겹친 반영은 share.py가 막는다
-  group: share-${{ github.event.issue.number }}-${{ github.event.action }}-${{ github.event.label.name }}
+  # 라벨·댓글마다 따로 줄을 세워, 다른 일 때문에 기다리던 승인이 취소되지 않게 한다. 겹친 반영은 share.py가 막는다
+  group: share-${{ github.event.issue.number }}-${{ github.event.action }}-${{ github.event.label.name }}-${{ github.event.comment.id }}
   cancel-in-progress: false
 jobs:
   share:
-    if: startsWith(github.event.issue.title, '[자료]')
+    # 댓글은 번역 문구의 끝 표시만 본다
+    if: >-
+      (github.event_name == 'issues' && (startsWith(github.event.issue.title, '[자료]')
+        || startsWith(github.event.issue.title, '[번역]') || startsWith(github.event.issue.title, '[성능]')))
+      || (github.event_name == 'issue_comment' && startsWith(github.event.issue.title, '[번역]')
+        && startsWith(github.event.comment.body, '<!-- share-done -->'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -23,3 +30,8 @@ jobs:
       - run: python3 .github/scripts/share.py
         env:
           GITHUB_TOKEN: ${{ github.token }}
+  stats:
+    needs: share
+    uses: ./.github/workflows/stats.yml
+    permissions:
+      contents: write

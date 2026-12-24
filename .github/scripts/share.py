@@ -5,6 +5,8 @@
 - 검토 대기로 둘 때 글의 해시를 댓글에 남긴다. 승인할 때 해시가 같고 글을 고친 적이 없어야 한다
   (바꿨다가 되돌려 담당자가 본 것과 다른 내용이 반영되는 일 방지).
 - 파일 여러 개는 한 커밋으로 함께 반영한다. 일부만 반영되는 일이 없다.
+- 번역 문구([번역])는 글 하나에 다 담기지 않아 댓글로 나눠 받는다. 접수 글에 댓글마다의 SHA-256이 있어,
+  댓글을 고치거나 다른 사람이 끼워 넣으면 맞지 않는다. 신청자가 끝 표시를 남기면 검사를 시작한다.
 """
 
 from __future__ import annotations
@@ -30,14 +32,30 @@ from share_policy import (
     no_duplicates,
     parse_grants,
 )
+from share_text import (
+    add_perf,
+    collect,
+    dump_file,
+    links,
+    merge,
+    parse_file,
+    parse_manifest,
+    parse_perf,
+    perf_path,
+    text_path,
+)
 
 TITLE = "[자료]"
+TEXT_TITLE = "[번역]"
+PERF_TITLE = "[성능]"
+DONE = "<!-- share-done -->"
 APPROVE = "승인"
 WAITING = "검토 대기"
 BOT = "github-actions[bot]"
 MAX_FILES = 3
 _BODY = re.compile(r"\s*```json\n(.*)\n```\s*", re.DOTALL)
 _MARK = re.compile(r"<!-- share-sha256:([0-9a-f]{64}) -->")
+_BASE = re.compile(r"<!-- share-base:([0-9a-f]{1,64}) -->")
 
 
 class Moved(Exception):
@@ -87,6 +105,8 @@ class Api:
             if e.code == 404:
                 return None
             raise
+        if got["encoding"] != "base64":  # 1MB가 넘으면 내용을 따로 받아야 한다
+            got = self.call("GET", f"/git/blobs/{got['sha']}")
         return base64.b64decode(got["content"]), got["sha"]
 
     def commit(self, head: str, files: list[tuple[str, bytes]], message: str) -> None:
@@ -125,12 +145,34 @@ class Api:
 
     def marks(self, number: int) -> list[str]:
         """우리 봇이 남긴 해시만. 신청자가 쓴 댓글은 믿지 않는다."""
+        return [m for c in self._bot(number) for m in _MARK.findall(c["body"])]
+
+    def seen_base(self, number: int) -> str | None:
+        """담당자가 마지막으로 본 접수 결과가 어느 판의 번역 파일을 기준으로 했는지."""
+        found = [m for c in self._bot(number) for m in _BASE.findall(c["body"])]
+        return found[-1] if found else None
+
+    def parts(self, number: int, user_id: int, approving: bool) -> list[str]:
+        """신청자 본인의 댓글 가운데 한 번도 고치지 않은 것. 승인할 때는 담당자가 보기 전부터 있던 것만 센다.
+
+        이렇게 하지 않으면 담당자가 볼 때만 좋은 글로 바꿔 두었다가 승인 직후 되돌릴 수 있다.
+        """
+        rows = [
+            c for c in self._comments(number) if c["user"]["id"] == user_id and c["created_at"] == c["updated_at"]
+        ]
+        if approving:
+            seen = min(c["created_at"] for c in self._bot(number) if _MARK.search(c["body"]))
+            rows = [c for c in rows if c["created_at"] < seen]
+        return [c["body"] for c in rows]
+
+    def _bot(self, number: int) -> list[dict]:
+        return [c for c in self._comments(number) if c["user"]["login"] == BOT and c["user"]["type"] == "Bot"]
+
+    def _comments(self, number: int) -> list[dict]:
         found = []
-        for page in range(1, 11):
+        for page in range(1, 21):
             rows = self.call("GET", f"/issues/{number}/comments?per_page=100&page={page}")
-            for c in rows:
-                if c["user"]["login"] == BOT and c["user"]["type"] == "Bot":
-                    found += _MARK.findall(c["body"])
+            found += rows
             if len(rows) < 100:
                 break
         return found
@@ -184,11 +226,18 @@ def parse(body: str) -> list[tuple[str, str | None, bytes]]:
 def handle(event: dict[str, Any], grants: list, api: Any) -> str:
     """처리 결과: ignored, applied, waiting, rejected."""
     issue = event["issue"]
-    if not issue["title"].startswith(TITLE) or issue["state"] != "open":
+    kind = next((t for t in (TITLE, TEXT_TITLE, PERF_TITLE) if issue["title"].startswith(t)), None)
+    if kind is None or issue["state"] != "open":
         return "ignored"
     approving = event["action"] == "labeled"
     if approving:
         if event["label"]["name"] != APPROVE or not api.can_approve(event["sender"]["login"]):
+            return "ignored"
+    elif kind == TEXT_TITLE:
+        said = event.get("comment")
+        if event["action"] != "created" or not said or not said["body"].startswith(DONE):
+            return "ignored"
+        if said["user"]["id"] != issue["user"]["id"]:
             return "ignored"
     elif event["action"] != "opened":
         return "ignored"
@@ -196,12 +245,22 @@ def handle(event: dict[str, Any], grants: list, api: Any) -> str:
     try:
         if approving and (digest(body) not in api.marks(number) or api.edited(number)):
             raise ShareRejected("접수한 뒤 글이 수정되어 반영하지 않았습니다. 새로 올려 주세요")
-        files = parse(body)
-        for path, _, _ in files:
-            check_path(path)
+        user_id = issue["user"]["id"]
+        if kind == TEXT_TITLE:
+            game, lang, parts = parse_manifest(body)
+            lines = collect(parts, api.parts(number, user_id, approving))
+            job = lambda: _try_text(game, lang, lines, user_id, grants, api, number, approving)  # noqa: E731
+        elif kind == PERF_TITLE:
+            perf = parse_perf(body)
+            job = lambda: _try_perf(perf, user_id, api, number)  # noqa: E731
+        else:
+            files = parse(body)
+            for path, _, _ in files:
+                check_path(path)
+            job = lambda: _try(files, user_id, grants, api, number, approving)  # noqa: E731
         for _ in range(5):
             try:
-                reasons = _try(files, issue["user"]["id"], grants, api, number, approving)
+                reasons = job()
                 break
             except Moved:
                 continue
@@ -243,6 +302,50 @@ def _try(files, user_id: int, grants: list, api: Any, number: int, approving: bo
         return reasons
     name = files[0][0].split("/")[1]
     api.commit(head, [(p, d) for p, _, d in files], f"games/{name} 반영 (#{number})")
+    return []
+
+
+def _try_text(game, lang, lines, user_id: int, grants: list, api: Any, number: int, approving: bool) -> list[str]:
+    head, path = api.head(), text_path(game, lang)
+    # 다시 시도할 때마다 새로 읽는다. 처리하는 사이에 내린 게임을 되살리지 않는다
+    if game in json.loads(api.read(".share/blocked.json", head)[0]):
+        raise ShareRejected("이 게임의 번역 문구는 받지 않습니다")
+    if api.read(f"games/{game}/game.json", head) is None:
+        raise ShareRejected("먼저 이 게임의 판별 결과를 올려 주세요")
+    now = api.read(path, head)
+    merged, n = merge(parse_file(now[0] if now else None, game, lang), lines)
+    if not n["added"] and not n["changed"]:
+        return []  # 이미 같은 내용(다시 실행한 경우 포함)
+    action = "update" if now else "add"
+    granted = any(
+        g.user_id == user_id and action in g.allow and any(path.startswith(p) for p in g.paths) for g in grants
+    )
+    found = links(lines)
+    seen = now[1] if now else "0"
+    # 담당자가 본 뒤 다른 사람의 번역이 들어왔고 그것을 바꾸게 되면, 바뀐 건수로 다시 확인받는다
+    again = approving and n["changed"] and api.seen_base(number) != seen
+    if again or (not approving and (not granted or found)):
+        human = sum(1 for _, origin in lines.values() if origin == "h")
+        reasons = [
+            f"새 줄 {n['added']}, 바뀌는 줄 {n['changed']}, 이미 같은 줄 {n['same']}, 있던 번역을 지킨 줄 {n['kept']}",
+            f"사람이 고친 줄 {human}, AI 번역 줄 {len(lines) - human}",
+        ]
+        if again:
+            reasons.insert(0, "검토하는 사이 이 게임의 번역이 바뀌었습니다. 아래 건수를 확인하고 `승인` 라벨을 떼었다가 다시 붙여 주세요")
+        reasons[-1] += f" <!-- share-base:{seen} -->"
+        if found:
+            reasons.append(f"인터넷 주소가 든 줄 {found} — 내용을 확인하세요")
+        return reasons
+    api.commit(head, [(path, dump_file(game, lang, merged))], f"games/{game} 번역 {n['added']}줄 더함, {n['changed']}줄 바꿈 (#{number})")
+    return []
+
+
+def _try_perf(perf: dict[str, Any], user_id: int, api: Any, number: int) -> list[str]:
+    head, path = api.head(), perf_path(user_id)
+    now = api.read(path, head)
+    new = add_perf(now[0] if now else None, perf)
+    if not now or now[0] != new:
+        api.commit(head, [(path, new)], f"성능 기록 반영 (#{number})")
     return []
 
 
