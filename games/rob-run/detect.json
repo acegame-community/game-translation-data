@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "game_id": "rob-run",
+  "results": [
+    {
+      "build": "steam-27598886",
+      "verdict": "possible",
+      "compression": [
+        "LZ4HC"
+      ],
+      "anticheat": [
+        "EasyAntiCheat"
+      ]
+    }
+  ]
+}

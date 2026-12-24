@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "game_id": "rob-run",
+  "title": "Rob Run",
+  "engine": "유니티",
+  "exe_names": [
+    "ROB RUN.exe"
+  ]
+}
